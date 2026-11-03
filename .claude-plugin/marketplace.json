@@ -8,6 +8,11 @@
       "name": "pins",
       "source": "./pins",
       "description": "Pin highlighted conversation text above the prompt; \u00d7 clears a pin"
+    },
+    {
+      "name": "reply-top",
+      "source": "./reply-top",
+      "description": "/top scrolls to the start of Claude's latest reply"
     }
   ],
   "description": "Claude Code mods by Mike Heavers"

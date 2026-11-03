@@ -21,3 +21,22 @@ At the Claude Code prompt:
 ```
 
 Answer `y` to add the marketplace, then pick the user scope.
+
+## reply-top
+
+`/top` scrolls the transcript to the first line of Claude's latest reply, instead of the bottom. Handy for long answers.
+
+### Install
+
+At the Claude Code prompt:
+
+```
+/plugin install reply-top --marketplace heaversm/claude-mods
+```
+
+Or from a terminal:
+
+```
+claude plugin marketplace add heaversm/claude-mods
+claude plugin install reply-top@claude-mods
+```
