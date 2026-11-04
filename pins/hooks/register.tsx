@@ -41,8 +41,11 @@ export const register: Register = on => {
     const open = await read($, expanded)
     const { Box, Button, Text } = $.ui.resolve(e)
 
+    // Whatever other mods draw in this band sits beside the pin button.
+    const beside = await next(e)
     const add = (
-      <Button
+      <Box flexDirection="row">
+        <Button
         key="pin-selection"
         plain
         label="📌 pin selection"
@@ -51,6 +54,9 @@ export const register: Register = on => {
           if (said !== 'Pinned.') $.ui.toast(said)
         }}
       />
+        <Text>   </Text>
+        {beside}
+      </Box>
     )
 
     return (

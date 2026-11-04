@@ -4,6 +4,7 @@ const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: f
 
 test('/pin adds a pin to the band, × removes it', async ($, on) => {
   on('clock.now', () => ({ value: 1000 }))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [] }) as never)
   on('ui.selection', () => ({ value: undefined }))
   const ui = await $.ui.mount({ plugin: 'pins', surface: 'terminal', ...BAND })
   expect(await ui.find({ key: 'pin-selection' })).toBeDefined()
@@ -19,6 +20,7 @@ test('/pin adds a pin to the band, × removes it', async ($, on) => {
 
 test('the pin button pins the highlighted text', async ($, on) => {
   on('clock.now', () => ({ value: 2000 }))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [] }) as never)
   on('ui.selection', () => ({ value: { text: 'highlighted bit' } }))
   const ui = await $.ui.mount({ plugin: 'pins', surface: 'terminal', ...BAND })
   await ui.press({ key: 'pin-selection' })

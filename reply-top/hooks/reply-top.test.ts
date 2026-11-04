@@ -15,3 +15,11 @@ test('/top goes for the newest reply once one has been drawn', async ($, on) => 
   const ran = await $.command.run({ command: 'top' })
   expect(ran.text ?? '').not.toMatch(/No reply/)
 })
+
+test('the ↑ top button is drawn above the prompt', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [] }) as never)
+  const ui = await $.ui.mount({ plugin: 'reply-top', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 80 } as never })
+  expect(await ui.find({ key: 'top' })).toBeDefined()
+  await ui.press({ key: 'top' })
+  await ui.unmount()
+})

@@ -24,7 +24,7 @@ Answer `y` to add the marketplace, then pick the user scope.
 
 ## reply-top
 
-`/top` scrolls the transcript to the first line of Claude's latest reply, instead of the bottom. Handy for long answers.
+`/top`, or the **↑ top** button above the prompt, scrolls the transcript to the first line of Claude's latest reply, instead of the bottom. Handy for long answers. With pins installed too, the button sits beside **📌 pin selection**.
 
 ### Install
 
