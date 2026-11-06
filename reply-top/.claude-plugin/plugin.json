@@ -1,1 +1,1 @@
-{ "name": "reply-top", "version": "0.2.0", "description": "/top or the ↑ top button scrolls to the start of Claude's latest reply", "author": { "name": "Mike Heavers" } }
+{ "name": "reply-top", "version": "0.3.0", "description": "↑ up / ↓ down (or /up, /down) step through the starts of Claude's replies", "types": "./types/index.d.ts", "author": { "name": "Mike Heavers" } }

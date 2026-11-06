@@ -12,7 +12,7 @@
     {
       "name": "reply-top",
       "source": "./reply-top",
-      "description": "/top scrolls to the start of Claude's latest reply"
+      "description": "↑ up / ↓ down step through the starts of Claude's replies"
     }
   ],
   "description": "Claude Code mods by Mike Heavers"
