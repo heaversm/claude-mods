@@ -36,6 +36,10 @@ test('the read-aloud marker, typed or dictated', async () => {
   expect(stripMarker('Read aloud')).toBe('')
   expect(stripMarker('how do I read aloud in Safari?')).toBe(undefined)
   expect(stripMarker('path a//sb')).toBe(undefined)
+  expect(stripMarker('what is it? /speak')).toBe('what is it?')
+  expect(stripMarker('what is it? //Speak.')).toBe('what is it?')
+  expect(stripMarker('see src/speak')).toBe(undefined)
+  expect(isStopAsk('//Speak stop')).toBe(true)
   expect(isStopAsk('//s stop')).toBe(true)
   expect(isStopAsk('Stop reading.')).toBe(true)
   expect(isStopAsk('stop the server')).toBe(false)
@@ -49,4 +53,23 @@ test('↑ up starts at the newest reply and stops at the oldest', async () => {
   expect(upTarget(list, 0)).toBe(null)
   expect(downTarget(list, 2)).toBe(null)
   expect(downTarget(list, 0)).toBe(1)
+})
+
+
+import { toSpeechText } from './register'
+
+test('replies are cleaned up before they are read', async () => {
+  const md = '## Title\n\nThe **model** reads `values` → not fields.\n\n| a | b |\n|---|---|\n\n```js\ncode()\n```\n\n- See [the docs](https://x.y) at `~/.claude/x/y.md`'
+  expect(toSpeechText(md)).toBe('Title\n\nThe model reads values to not fields.\n\nSee the docs at')
+})
+
+import { stripRevise } from './register'
+
+test('the /revise ending', async () => {
+  expect(stripRevise('make it shorter /revise')).toBe('make it shorter')
+  expect(stripRevise('make it shorter //Revise.')).toBe('make it shorter')
+  expect(stripRevise('make it shorter slash revise')).toBe('make it shorter')
+  expect(stripRevise('/revise')).toBe('')
+  expect(stripRevise('open src/revise')).toBe(undefined)
+  expect(stripRevise('please revise this')).toBe(undefined)
 })

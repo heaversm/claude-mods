@@ -12,11 +12,27 @@ import type { Pin } from '../types'
 // - ✎ revise: rewrite the draft in the prompt box, using the revise skill's instructions.
 // Claude Code stacks each mod's band row by itself, so one mod draws them all to get one row.
 
-const SCRIPT = 'exec "$HOME/.claude/skills/speak/.venv/bin/python" "$HOME/.claude/skills/speak/speak.py" "$@"'
+// Kokoro: the speech script shipped in this mod's speak/ folder (passed as $1), run with the
+// Python environment and voice model speak/setup.sh installs in ~/.claude/kokoro ($KOKORO_HOME).
+// An older install at ~/.claude/skills/speak also counts. Exit 90: not set up.
+const KOKORO = [
+  'script="$1"; shift',
+  'k="${KOKORO_HOME:-$HOME/.claude/kokoro}"',
+  '[ -x "$k/.venv/bin/python" ] || k="$HOME/.claude/skills/speak"',
+  '[ -x "$k/.venv/bin/python" ] && [ -f "$k/models/kokoro-v1.0.onnx" ] || exit 90',
+  'KOKORO_HOME="$k" exec "$k/.venv/bin/python" "$script" "$@"',
+].join('\n')
+const NOT_SET_UP = 90
 const TEN_MINUTES = 600_000
-// Apple's built-in voice: the same text clean-up as Kokoro (the script's --dry-run), then macOS `say`.
-const APPLE = 'p="$HOME/.claude/skills/speak/.venv/bin/python"; s="$HOME/.claude/skills/speak/speak.py"; "$p" "$s" - --dry-run | say "$@"'
-const STOP_APPLE = 'pkill -x say || true'
+// Apple's built-in voice: macOS `say`, reading the cleaned-up text from stdin. Needs no setup.
+const APPLE = 'exec say -f - "$@"'
+// Stops either voice: the Kokoro script's process group (from its pid file), and `say`.
+const STOP_ALL = [
+  'f="${TMPDIR:-/tmp}/claude-speak.pid"',
+  'if [ -f "$f" ]; then kill -TERM -"$(cat "$f")" 2>/dev/null; rm -f "$f"; fi',
+  'pkill -x say',
+  'true',
+].join('\n')
 /** What Apple's `say` reads per minute at speed 1. */
 const APPLE_RATE = 175
 
@@ -25,10 +41,13 @@ export type Engine = 'kokoro' | 'apple'
 type VoiceChoice = { engine: Engine; kokoroVoice?: string; appleVoice?: string }
 const DEFAULT_CHOICE: VoiceChoice = { engine: 'kokoro' }
 
-// The marker that asks for a reading, typed or dictated: //s (any case), "slash slash s",
-// or "read aloud" / "read it aloud" as the last words.
-const MARKER = /(?:^|\s)(?:\/\/\s?s|slash slash s|read (?:it |this )?(?:out )?aloud)[.!?]*$/i
-const STOP = /^(?:(?:\/\/\s?s|slash slash s)\s+stop|stop\s+(?:\/\/\s?s|reading|slash slash s))[.!?]*$/i
+// The ending that asks for a reading, typed or dictated, any case: /speak, //speak, //s,
+// "slash speak", "slash slash s", or "read aloud" / "read it aloud" as the last words.
+const SPEAK_WORD = String.raw`(?:\/\/?\s?speak|\/\/\s?s|slash speak|slash slash s)`
+const MARKER = new RegExp(String.raw`(?:^|\s)(?:${SPEAK_WORD}|read (?:it |this )?(?:out )?aloud)[.!?]*$`, 'i')
+const STOP = new RegExp(String.raw`^(?:${SPEAK_WORD}\s+stop|stop\s+(?:${SPEAK_WORD}|reading))[.!?]*$`, 'i')
+// The ending that asks for the draft to be rewritten in the box: /revise, //revise, "slash revise".
+const REVISE_MARKER = /(?:^|\s)(?:\/\/?\s?revise|slash revise)[.!?]*$/i
 
 // Pins last for the session.
 const pins = atom({ plugin: 'toolbar', key: 'pins' } as const, [] as Pin[])
@@ -47,15 +66,13 @@ const turns = atom({ plugin: 'toolbar', key: 'turns' } as const, 0)
 // True while ✎ revise is rewriting the draft.
 const revising = atom({ plugin: 'toolbar', key: 'revising' } as const, false)
 
-const REVISE_SKILL = 'cat "$HOME/.claude/skills/revise/SKILL.md"'
 
-// Reply blocks as drawn: their text, and which rows of each are on screen.
-// Plain variables: drawing can't write state.
-const drawn = new Map<string, { text: string; onScreen: { first: number } | null | undefined }>()
 // A prompt ended in //s: read the answer when the turn ends.
 let readNextAnswer = false
 // Bumped on each new reading, so a stopped one doesn't clear a newer one's state.
 let reading = 0
+// Said once a session: Kokoro isn't installed, so the Mac's voice is reading.
+let toldSetup = false
 
 /** Each reply as a list of its text blocks; the last block is the one read aloud. */
 export function replies(messages: readonly SessionMessage[]): string[][] {
@@ -97,6 +114,12 @@ export function stripMarker(text: string): string | undefined {
   return m ? t.slice(0, m.index).trim() : undefined
 }
 export const isStopAsk = (text: string) => STOP.test(text.trim())
+/** The prompt without a trailing /revise, if it has one. */
+export function stripRevise(text: string): string | undefined {
+  const t = text.trim()
+  const m = t.match(REVISE_MARKER)
+  return m ? t.slice(0, m.index).trim() : undefined
+}
 
 async function choice($: EngineInterface): Promise<VoiceChoice> {
   const held = await $.store.get('voice').catch(() => undefined)
@@ -120,39 +143,46 @@ async function setVoice($: EngineInterface, words: string[]): Promise<string> {
     : `Default voice is now Apple${name ? ` (${name})` : ''}.`
 }
 
-/** The reply whose start is on screen (the topmost such), else the latest one on screen. */
-function replyOnScreen(all: string[][]): number | null {
-  const at = (text: string) => {
-    const probe = text.trim().slice(0, 80)
-    if (!probe) return -1
-    for (let i = all.length - 1; i >= 0; i--) if (all[i]!.some(t => t.includes(probe))) return i
-    return -1
-  }
-  let topWithStart: number | null = null
-  let latest: number | null = null
-  for (const { text, onScreen } of drawn.values()) {
-    if (!onScreen) continue
-    const i = at(text)
-    if (i < 0) continue
-    if (onScreen.first === 0 && (topWithStart === null || i < topWithStart)) topWithStart = i
-    if (latest === null || i > latest) latest = i
-  }
-  return topWithStart ?? latest
-}
-
 async function stop($: EngineInterface): Promise<void> {
   reading++
-  await $.process.run(['/bin/sh', '-c', SCRIPT, 'speak', '--stop']).catch(() => undefined)
-  await $.process.run(['/bin/sh', '-c', STOP_APPLE]).catch(() => undefined)
+  await $.process.run(['/bin/sh', '-c', STOP_ALL]).catch(() => undefined)
   await update($, playing, () => false)
 }
 
+/** Markdown to plain spoken text: no code, tables, links, paths or markup. Mirrors speak.py's. */
+export function toSpeechText(md: string): string {
+  let text = md.replace(/```[\s\S]*?```/g, '').replace(/~~~[\s\S]*?~~~/g, '')
+  text = text
+    .split('\n')
+    .map(line => line.trim())
+    .filter(s => !s.startsWith('|') && !/^[-*_]{3,}$/.test(s))
+    .map(s => s.replace(/^#{1,6}\s*/, '').replace(/^>\s?/, '').replace(/^([-*+]|\d+[.)])\s+/, ''))
+    .join('\n')
+  text = text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/`([^`]*)`/g, (_m, c: string) => (c.length > 30 || /[\/\\=]/.test(c) ? '' : c))
+    .replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/(?<!\w)[*_](.+?)[*_](?!\w)/g, '$1')
+  const words: Record<string, string> = { '→': ' to ', '←': ' from ', '·': ', ', '—': ', ', '–': ' to ', '≈': 'about ', '±': 'plus or minus ', '&': ' and ', '%': ' percent' }
+  for (const [a, b] of Object.entries(words)) text = text.split(a).join(b)
+  return text
+    .replace(/\(verify\)/gi, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ +([,.;:!?])/g, '$1')
+    .replace(/,\s*([,.])/g, '$1')
+    .replace(/\s*\n\s*\n\s*/g, '\n\n')
+    .trim()
+}
+
 /** The command that reads stdin aloud with one engine. */
-function command(engine: Engine, c: VoiceChoice, sound: Sound): string[] {
+function command($: EngineInterface, engine: Engine, c: VoiceChoice, sound: Sound): string[] {
   const speed = sound.speed
   if (engine === 'kokoro') {
     const voice = sound.engine === 'kokoro' && sound.voice ? sound.voice : c.kokoroVoice
-    return ['/bin/sh', '-c', SCRIPT, 'speak', '-', ...(voice ? ['--voice', voice] : []), ...(speed ? ['--speed', String(speed)] : [])]
+    const script = `${$.plugin.root}/speak/speak.py`
+    return ['/bin/sh', '-c', KOKORO, 'speak', script, '-', ...(voice ? ['--voice', voice] : []), ...(speed ? ['--speed', String(speed)] : [])]
   }
   const voice = sound.engine === 'apple' && sound.voice ? sound.voice : c.appleVoice
   return ['/bin/sh', '-c', APPLE, 'speak', ...(voice ? ['-v', voice] : []), ...(speed ? ['-r', String(Math.round(APPLE_RATE * speed))] : [])]
@@ -168,14 +198,23 @@ async function say($: EngineInterface, text: string, sound: Sound = {}): Promise
   await update($, playing, () => true)
   const c = await choice($)
   const first = sound.engine ?? c.engine
-  const run = (engine: Engine) => $.process.run(command(engine, c, sound), { stdin: text, timeoutMs: TEN_MINUTES })
+  const spoken = toSpeechText(text)
+  if (!spoken) {
+    await update($, playing, () => false)
+    return $.ui.toast('Nothing to read after skipping code and tables.')
+  }
+  const run = (engine: Engine) => $.process.run(command($, engine, c, sound), { stdin: spoken, timeoutMs: TEN_MINUTES })
   const why = (r: { stderr: string }) => (r.stderr.trim().split('\n').at(-1) ?? '').slice(0, 160)
   void (async () => {
     try {
       const done = await run(first).catch(error => ({ exitCode: 1, stderr: String(error) }))
       if (done.exitCode === 0 || mine !== reading) return
       if (first === 'kokoro') {
-        $.ui.toast(`Kokoro couldn't read it (${why(done)}), so Apple's voice is reading it.`)
+        if (done.exitCode !== NOT_SET_UP) $.ui.toast(`Kokoro couldn't read it (${why(done)}), so Apple's voice is reading it.`)
+        else if (!toldSetup) {
+          toldSetup = true
+          $.ui.toast("Using the Mac's built-in voice. For the natural Kokoro voice, type /speak setup.")
+        }
         const again = await run('apple').catch(error => ({ exitCode: 1, stderr: String(error) }))
         if (again.exitCode !== 0 && mine === reading) $.ui.toast(`Couldn't read it aloud: ${why(again)}`)
       } else {
@@ -206,14 +245,14 @@ export function unfence(text: string): string {
 }
 
 /** ✎ revise: rewrites the draft in the prompt box, in place. Returns a message when it couldn't. */
-async function revise($: EngineInterface): Promise<string | undefined> {
+async function revise($: EngineInterface, typed?: string): Promise<string | undefined> {
   if (await read($, revising)) return 'Already revising.'
-  const { text: draft } = await $.prompt.read()
+  const draft = typed ?? (await $.prompt.read()).text
   if (!draft.trim()) return 'Type a prompt first, then press ✎ revise.'
   await update($, revising, () => true)
   try {
-    const skill = await $.process.run(['/bin/sh', '-c', REVISE_SKILL]).catch(() => undefined)
-    const rules = skill && skill.exitCode === 0 ? skill.stdout.replace(/^---[\s\S]*?---\s*/, '') : ''
+    const skill = await $.fs.read(`${$.plugin.root}/skills/revise/SKILL.md`).catch(() => undefined)
+    const rules = typeof skill === 'string' ? skill.replace(/^---[\s\S]*?---\s*/, '') : ''
     const reply = await $.model.fork({
       prompt: [
         'The person pressed the revise button on a prompt they have typed but not sent.',
@@ -275,7 +314,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'unpin', description: 'Clear all pins' })
     await $.command.register({ name: 'up', description: "Scroll to the start of Claude's previous reply" })
     await $.command.register({ name: 'down', description: "Scroll to the start of Claude's next reply" })
-    await $.command.register({ name: 'speak', description: "Read Claude's last reply aloud. /speak 3 for the third-to-last, /speak stop, /speak voice to switch voices" })
+    await $.command.register({ name: 'speak', description: "Read Claude's last reply aloud. /speak 3 for the third-to-last, /speak stop, /speak voice to switch voices, /speak setup to install the natural voice" })
     return next(e)
   })
 
@@ -298,6 +337,16 @@ export const register: Register = on => {
     }
     const words = e.args.trim().split(/\s+/).filter(Boolean)
     if (words[0]?.toLowerCase() === 'voice') return { text: await setVoice($, words.slice(1)) }
+    if (words[0]?.toLowerCase() === 'setup') {
+      $.ui.toast('Installing the Kokoro voice (about 350 MB). This can take a few minutes.')
+      const setup = `${$.plugin.root}/speak/setup.sh`
+      const done = await $.process.run(['/bin/sh', setup], { timeoutMs: TEN_MINUTES }).catch(error => ({ exitCode: 1, stdout: '', stderr: String(error) }))
+      return {
+        text: done.exitCode === 0
+          ? 'The Kokoro voice is installed. /speak voice kokoro makes it the default.'
+          : `Setup didn't finish: ${(done.stderr || done.stdout).trim().split('\n').at(-1) ?? ''}. You can run it from a terminal instead: sh "${setup}"`,
+      }
+    }
     const parsed = parseArgs(e.args)
     if ('error' in parsed) return { text: parsed.error }
     const said = await speakBack($, parsed.back, parsed.sound)
@@ -307,7 +356,6 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AssistantMessage' }, async (_$, e, next) => {
-    drawn.set(e.requestId, { text: e.props.text, onScreen: e.props.onScreen })
     if (e.props.isFirstOfReply && !seen.has(e.requestId)) {
       seen.add(e.requestId)
       order.push(e.requestId)
@@ -321,6 +369,18 @@ export const register: Register = on => {
     if (isStopAsk(text)) {
       await stop($)
       return { drop: 'Stopped.' }
+    }
+    const toRevise = stripRevise(text)
+    if (toRevise !== undefined) {
+      if (!toRevise) return { drop: 'Type a prompt before /revise, or press ✎ revise.' }
+      // The box empties as the prompt is sent; the rewrite fills it again.
+      void revise($, toRevise).then(said => {
+        if (said) {
+          $.ui.toast(said)
+          void $.prompt.fill({ text: toRevise, mode: 'replace' })
+        }
+      })
+      return { drop: 'Revising: the rewrite will appear in the prompt box.' }
     }
     const rest = stripMarker(text)
     if (rest === '') {
@@ -368,8 +428,7 @@ export const register: Register = on => {
       if ('deny' in messages) return $.ui.toast(`Couldn't read the conversation: ${messages.deny}`)
       const all = replies(messages)
       if (all.length === 0) return $.ui.toast('No reply to read yet.')
-      const n = replyOnScreen(all) ?? all.length - 1
-      await say($, all[n]!.at(-1)!)
+      await say($, all.at(-1)!.at(-1)!)
     }
 
     const gap = () => <Text>   </Text>
