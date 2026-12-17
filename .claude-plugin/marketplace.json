@@ -7,12 +7,17 @@
     {
       "name": "pins",
       "source": "./pins",
-      "description": "Pin highlighted conversation text above the prompt; \u00d7 clears a pin"
+      "description": "Pin highlighted conversation text above the prompt; × clears a pin"
     },
     {
       "name": "reply-top",
       "source": "./reply-top",
       "description": "↑ up / ↓ down step through the starts of Claude's replies"
+    },
+    {
+      "name": "toolbar",
+      "source": "./toolbar",
+      "description": "One row above the prompt: 📌 pin selection, ↑ up / ↓ down, 🔊 speak (read a reply aloud), ✎ revise (rewrite your draft)"
     }
   ],
   "description": "Claude Code mods by Mike Heavers"

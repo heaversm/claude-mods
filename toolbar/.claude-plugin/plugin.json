@@ -1,0 +1,1 @@
+{ "name": "toolbar", "version": "0.2.0", "description": "One row above the prompt: 📌 pin selection, ↑ up / ↓ down through replies, 🔊 speak (read a reply aloud), ✎ revise (rewrite your draft)", "types": "./types/index.d.ts", "author": { "name": "Mike Heavers" } }
